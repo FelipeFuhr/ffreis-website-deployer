@@ -145,6 +145,11 @@ jobs:
                   # BUILD time: a verification build that omits it fails link
                   # validation on exactly the sites that deploy fine.
                   "compiler_runtime_prefixes": ",".join(top["compiler"].get("runtime_prefixes", [])),
+                  # Build-time passthrough of extra assets/-relative files (e.g. a
+                  # downloadable PDF only ever reached via <a href>). Resolved here
+                  # too for the same reason as compiler_runtime_prefixes above: this
+                  # is a -passthrough-files build flag, not a publish-time concern.
+                  "compiler_passthrough_files": ",".join(top["compiler"].get("passthrough_files", [])),
                   "disable_sections": ",".join(top["cfg"].get("disable_sections", [])),
                   "content_source":   top["cfg"].get("content_source", "prod"),
                   "tracker_enabled":     "true" if top["tracker"].get("enabled", False) else "",
@@ -520,6 +525,10 @@ jobs:
           if [[ -n "${{ matrix.entry.compiler_runtime_prefixes }}" ]]; then
             RUNTIME_PREFIXES_ARGS=("-runtime-prefixes" "${{ matrix.entry.compiler_runtime_prefixes }}")
           fi
+          PASSTHROUGH_ARGS=()
+          if [[ -n "${{ matrix.entry.compiler_passthrough_files }}" ]]; then
+            PASSTHROUGH_ARGS=("-passthrough-files" "${{ matrix.entry.compiler_passthrough_files }}")
+          fi
           TRACKER_ARGS=()
           if [[ "${{ matrix.entry.tracker_enabled }}" == "true" ]]; then
             TRACKER_ARGS=(
@@ -551,6 +560,7 @@ jobs:
             "${ALLOW_BLANKET_ROBOTS_ARGS[@]}" \
             "${DISABLE_SECTIONS_ARGS[@]}" \
             "${RUNTIME_PREFIXES_ARGS[@]}" \
+            "${PASSTHROUGH_ARGS[@]}" \
             "${TRACKER_ARGS[@]}"
 
       - name: Emit content bundle

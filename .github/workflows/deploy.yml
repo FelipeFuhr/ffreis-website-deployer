@@ -196,6 +196,14 @@ jobs:
                   "compiler_passthrough_files":           ",".join(top_compiler.get("passthrough_files", [])),
                   # Site-level list of sections to hide (blog/courses/projects); prod sets it, dev omits.
                   "disable_sections":                    ",".join(cfg.get("disable_sections", [])),
+                  # reCAPTCHA v3 site key for this environment, injected into the
+                  # site data after contract validation. Site-level only: no
+                  # inventory entry varies it per deployment, and one key serves
+                  # every language build. Dev entries set Google's public test key,
+                  # so without this the dev sites ship the PRODUCTION key — which is
+                  # what happened from a08f0f6 until this was wired. Needs compiler
+                  # v2.3.0+ (-recaptcha-site-key).
+                  "recaptcha_site_key":                  top_recaptcha,
                   "builds_bucket":    top_builds.get("bucket", ""),
                   "builds_region":    top_builds.get("region", "us-east-1"),
                   "publish_bucket":   d_pub.get("bucket", top_publish.get("bucket", "")),
@@ -728,6 +736,10 @@ jobs:
           if [[ -n "${{ matrix.deployment.compiler_passthrough_files }}" ]]; then
             PASSTHROUGH_ARGS=("-passthrough-files" "${{ matrix.deployment.compiler_passthrough_files }}")
           fi
+          RECAPTCHA_ARGS=()
+          if [[ -n "${{ matrix.deployment.recaptcha_site_key }}" ]]; then
+            RECAPTCHA_ARGS=("-recaptcha-site-key" "${{ matrix.deployment.recaptcha_site_key }}")
+          fi
           TRACKER_ARGS=()
           if [[ "${{ matrix.deployment.tracker_enabled }}" == "true" ]]; then
             TRACKER_ARGS=(
@@ -760,6 +772,7 @@ jobs:
             "${DISABLE_SECTIONS_ARGS[@]}" \
             "${RUNTIME_PREFIXES_ARGS[@]}" \
             "${PASSTHROUGH_ARGS[@]}" \
+            "${RECAPTCHA_ARGS[@]}" \
             "${TRACKER_ARGS[@]}"
 
       - name: Emit content bundle

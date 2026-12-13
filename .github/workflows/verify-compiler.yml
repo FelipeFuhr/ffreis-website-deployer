@@ -151,6 +151,12 @@ jobs:
                   # is a -passthrough-files build flag, not a publish-time concern.
                   "compiler_passthrough_files": ",".join(top["compiler"].get("passthrough_files", [])),
                   "disable_sections": ",".join(top["cfg"].get("disable_sections", [])),
+                  # reCAPTCHA v3 site key, injected into site data after contract
+                  # validation. Resolved here too for the same reason as
+                  # compiler_passthrough_files above: it is a -recaptcha-site-key
+                  # BUILD flag, so a verification build that omits it compiles a
+                  # different flag set than the real deploy.
+                  "recaptcha_site_key": top["cfg"].get("recaptcha_site_key", ""),
                   "content_source":   top["cfg"].get("content_source", "prod"),
                   "tracker_enabled":     "true" if top["tracker"].get("enabled", False) else "",
                   "tracker_sdk_version": top["tracker"].get("sdk_version", ""),
@@ -529,6 +535,10 @@ jobs:
           if [[ -n "${{ matrix.entry.compiler_passthrough_files }}" ]]; then
             PASSTHROUGH_ARGS=("-passthrough-files" "${{ matrix.entry.compiler_passthrough_files }}")
           fi
+          RECAPTCHA_ARGS=()
+          if [[ -n "${{ matrix.entry.recaptcha_site_key }}" ]]; then
+            RECAPTCHA_ARGS=("-recaptcha-site-key" "${{ matrix.entry.recaptcha_site_key }}")
+          fi
           TRACKER_ARGS=()
           if [[ "${{ matrix.entry.tracker_enabled }}" == "true" ]]; then
             TRACKER_ARGS=(
@@ -561,6 +571,7 @@ jobs:
             "${DISABLE_SECTIONS_ARGS[@]}" \
             "${RUNTIME_PREFIXES_ARGS[@]}" \
             "${PASSTHROUGH_ARGS[@]}" \
+            "${RECAPTCHA_ARGS[@]}" \
             "${TRACKER_ARGS[@]}"
 
       - name: Emit content bundle

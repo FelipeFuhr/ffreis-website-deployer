@@ -171,13 +171,17 @@ for d in deps:
     d["sibling_prefixes"] = " ".join(sib)
     # Section visibility (site-level): sections to hide in this environment.
     d["disable_sections"] = ",".join(cfg.get("disable_sections", []))
+    # reCAPTCHA v3 site key (site-level, scalar — not a list, so no join).
+    # Dev inventories set Google's public test key; prod entries omit it and
+    # keep whatever the source site.yaml carries. Mirrors deploy.yml.
+    d["recaptcha_site_key"] = cfg.get("recaptcha_site_key", "")
 
 cols = ["name","website_repo","website_ref","data_repo","data_ref","data_subpath",
         "posts_repo","posts_ref","projects_repo","projects_ref","courses_repo","courses_ref",
         "shared_js_repo","shared_js_ref","compiler_repo","compiler_ref","clean_urls",
         "js_inline","js_shared_inline","raster_inline","embed_fonts","inline_body_css",
         "publish_bucket","publish_prefix","publish_region","cf_paths","sibling_prefixes",
-        "disable_sections","site_data_common","site_data_i18n"]
+        "disable_sections","site_data_common","site_data_i18n","recaptcha_site_key"]
 for d in deps:
     if only and d["name"] != only:
         continue
@@ -252,7 +256,11 @@ guard_blog_cards() {
 # git; a rebuild from a stale ref would silently regress it. Refuse to publish any
 # build whose HTML still embeds a known-bad key. Extend BAD_RECAPTCHA_KEYS if more
 # broken keys are discovered.
-BAD_RECAPTCHA_KEYS="6LfLH-csAAAABtl79WbpOl436ehu5N_bXEm9NvM"
+# 6LdMDDou… was live on vanessasogari.com production until 2026-12-11; Google
+# rejects it outright ("Invalid site key or not loaded in api.js") — no client
+# was ever registered for it, so every form/chat load failed.
+BAD_RECAPTCHA_KEYS="6LfLH-csAAAABtl79WbpOl436ehu5N_bXEm9NvM
+6LdMDDouAAAAAMZqi__VASIGP00uZu15akNDDbmP"
 guard_recaptcha_key() {
   local dist="$1" name="$2" bad hit=0
   for bad in $BAD_RECAPTCHA_KEYS; do
@@ -276,7 +284,7 @@ build_one() {
         js_shared_inline="${19}" raster_inline="${20}" embed_fonts="${21}" inline_body_css="${22}" \
         publish_bucket="${23}" publish_prefix="${24}" publish_region="${25}" \
         cf_paths="${26}" sibling_prefixes="${27}" disable_sections="${28:-}" \
-        site_data_common="${29:-}" site_data_i18n="${30:-}"
+        site_data_common="${29:-}" site_data_i18n="${30:-}" recaptcha_site_key="${31:-}"
 
   echo "── build deployment: $name ──────────────────────────────────────────────"
   local work="$BUILD_ROOT/$name"
@@ -337,6 +345,7 @@ build_one() {
   local disable="${disable_sections:-}"
   [[ -n "$DISABLE_SECTIONS" ]] && disable="$DISABLE_SECTIONS"
   [[ -n "$disable" ]] && args+=(-disable-sections "$disable")
+  [[ -n "$recaptcha_site_key" ]] && args+=(-recaptcha-site-key "$recaptcha_site_key")
   [[ -n "$js_inline" ]]        && args+=(-js-inline-threshold "$js_inline")
   [[ -n "$js_shared_inline" ]] && args+=(-js-shared-inline-threshold "$js_shared_inline")
   [[ -n "$raster_inline" ]]    && args+=(-raster-inline-threshold "$raster_inline")

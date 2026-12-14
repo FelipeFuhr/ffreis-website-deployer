@@ -105,6 +105,24 @@ jobs:
           top_recaptcha = cfg.get("recaptcha_site_key", "")
           top_tracker   = cfg.get("tracker", {})
           top_content_source = cfg.get("content_source", "prod")
+          # Public origin (scheme + host, no path) this site is served from --
+          # e.g. "https://vanessasogari.com". Opt-in: omitted means neither of
+          # the two sitemap/robots behaviours below changes anything. Needed
+          # per-deployment, not globally: `-sitemap-base-url` must carry each
+          # language's own /pt or /en suffix, which is why this is combined
+          # with the deployment's own `publish.prefix` in resolve() below
+          # rather than passed to the compiler as-is.
+          top_base_url  = top_publish.get("base_url", "")
+          # Opt-in: publish a ROOT-level robots.txt + sitemap.xml (a sitemap
+          # INDEX referencing every sibling deployment's own /{prefix}/sitemap.xml)
+          # after promote, for a site whose deployments all publish under a
+          # language prefix and therefore never touch the bucket root at all.
+          # Defaults false so every existing site's behaviour is unchanged --
+          # this WRITES new objects to a bucket root this deployer has never
+          # touched before, which is exactly the kind of surprise an opt-in
+          # flag exists to prevent. See the "Publish root-level robots.txt and
+          # sitemap.xml" step in the promote job.
+          top_root_sitemap_robots = bool(top_publish.get("root_sitemap_robots", False))
 
           # Anti-leak guard: content_source=mock is only allowed for dev environments.
           # This prevents an accidental prod inventory from baking in mock content.
@@ -113,6 +131,18 @@ jobs:
                   f"FATAL: content_source=mock is set in {path} but "
                   f"github_environment={top_env!r} is not a dev environment. "
                   "Mock content must never reach production.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          # Guard: root_sitemap_robots cannot build an absolute Sitemap: line or
+          # <loc> without a base_url to anchor it. Fail at config time, not deep
+          # inside promote, so a misconfigured inventory never gets this far.
+          if top_root_sitemap_robots and not top_base_url:
+              print(
+                  f"FATAL: publish.root_sitemap_robots is true in {path} but "
+                  "publish.base_url is not set -- cannot build an absolute "
+                  "Sitemap: URL or <loc> without it.",
                   file=sys.stderr,
               )
               sys.exit(1)
@@ -130,6 +160,20 @@ jobs:
               d_pub = dep_cfg.get("publish", {})
               d_cf  = d_pub.get("cloudfront_invalidate_paths", top_cf)
               prefix = d_pub.get("prefix", "")
+              # Per-deployment base URL: mirrors what each site's own Makefile
+              # already computes locally (-sitemap-base-url "$(SITE_BASE_URL)/$$lang")
+              # — base_url is site-level (publish.base_url, usually inherited
+              # from the top), the /<prefix> suffix is this deployment's own.
+              # Empty when publish.base_url is unset anywhere, which is the
+              # unconditional default: no inventory sets it yet, so this is a
+              # pure no-op for every site until one opts in.
+              base_url = d_pub.get("base_url", top_base_url)
+              prefix_stripped = prefix.strip("/")
+              if base_url:
+                  sitemap_base_url = f"{base_url.rstrip('/')}/{prefix_stripped}" if prefix_stripped else base_url.rstrip("/")
+              else:
+                  sitemap_base_url = ""
+              root_sitemap_robots = d_pub.get("root_sitemap_robots", top_root_sitemap_robots)
               # A prefixed deployment publishes NOTHING to the bucket root, so
               # the historical ["/"] default aimed the post-deploy check at a
               # path this deployment does not maintain — on forma-dev that meant
@@ -194,6 +238,16 @@ jobs:
                   # assets dir is the same for every language build. Needs
                   # compiler v2.1.1+ (-passthrough-files).
                   "compiler_passthrough_files":           ",".join(top_compiler.get("passthrough_files", [])),
+                  # Public origin for this deployment (publish.base_url + this
+                  # deployment's own /<prefix>), passed to the compiler as
+                  # -sitemap-base-url so sitemap.xml <loc> entries carry the
+                  # matching language prefix instead of colliding at the
+                  # domain root. Empty (both base_url and sitemap_base_url)
+                  # unless publish.base_url is set in the inventory.
+                  "base_url":                             base_url,
+                  "sitemap_base_url":                     sitemap_base_url,
+                  # Opt-in: see top_root_sitemap_robots above.
+                  "root_sitemap_robots":                  "true" if root_sitemap_robots else "",
                   # Site-level list of sections to hide (blog/courses/projects); prod sets it, dev omits.
                   "disable_sections":                    ",".join(cfg.get("disable_sections", [])),
                   # reCAPTCHA v3 site key for this environment, injected into the
@@ -277,6 +331,28 @@ jobs:
               d["root_is_managed"] = "true" if any(
                   b == d["publish_bucket"] and not p for (b, p) in all_buckets_prefixes
               ) else ""
+
+          # For the promote job's root robots.txt/sitemap.xml publish step
+          # (publish.root_sitemap_robots): the absolute sitemap.xml URL of
+          # EVERY sibling deployment sharing this bucket, derived from
+          # all_deps (not `selected`) for the same reason managed_prefixes is
+          # -- a single-language dispatch (deployment_name=en) must still see
+          # pt's URL, or the published index would silently drop it.
+          #
+          # Only one sibling actually performs the write (is_root_sitemap_owner):
+          # every deployment in a fail-fast:false matrix promotes in parallel
+          # with no ordering guarantee, and two concurrent writers racing the
+          # SAME two keys is a condition worth avoiding even though they would
+          # compute byte-identical content. "First by name" is an arbitrary but
+          # stable, deterministic tie-break.
+          for d in all_deps:
+              siblings_full = [dd for dd in all_deps if dd["publish_bucket"] == d["publish_bucket"]]
+              d["root_sitemap_entries"] = " ".join(sorted({
+                  f"{dd['sitemap_base_url']}/sitemap.xml"
+                  for dd in siblings_full
+                  if dd["publish_prefix"] and dd["sitemap_base_url"]
+              }))
+              d["is_root_sitemap_owner"] = "true" if d["name"] == min(dd["name"] for dd in siblings_full) else ""
 
           if deployment_filter:
               selected = [d for d in all_deps if d["name"] == deployment_filter]
@@ -736,6 +812,18 @@ jobs:
           if [[ -n "${{ matrix.deployment.compiler_passthrough_files }}" ]]; then
             PASSTHROUGH_ARGS=("-passthrough-files" "${{ matrix.deployment.compiler_passthrough_files }}")
           fi
+          # Mirrors each site's own Makefile (`-sitemap-base-url
+          # "$(SITE_BASE_URL)/$$lang"`), driven by the inventory's
+          # publish.base_url rather than hardcoded here. Empty unless a site
+          # opts in, which makes this a no-op for every existing site: the
+          # compiler already treats a committed <website-root>/sitemap.yaml
+          # (flemming-website's case) as taking priority over this flag, and
+          # generates NO sitemap.xml at all when neither is present, which is
+          # today's behaviour for every site that doesn't set base_url.
+          SITEMAP_ARGS=()
+          if [[ -n "${{ matrix.deployment.sitemap_base_url }}" ]]; then
+            SITEMAP_ARGS=("-sitemap-base-url" "${{ matrix.deployment.sitemap_base_url }}")
+          fi
           RECAPTCHA_ARGS=()
           if [[ -n "${{ matrix.deployment.recaptcha_site_key }}" ]]; then
             RECAPTCHA_ARGS=("-recaptcha-site-key" "${{ matrix.deployment.recaptcha_site_key }}")
@@ -772,6 +860,7 @@ jobs:
             "${DISABLE_SECTIONS_ARGS[@]}" \
             "${RUNTIME_PREFIXES_ARGS[@]}" \
             "${PASSTHROUGH_ARGS[@]}" \
+            "${SITEMAP_ARGS[@]}" \
             "${RECAPTCHA_ARGS[@]}" \
             "${TRACKER_ARGS[@]}"
 
@@ -917,6 +1006,93 @@ jobs:
           else
             aws s3 sync "$SRC" "$DEST" --region "$REGION" --delete
           fi
+
+      # ── root-level robots.txt / sitemap.xml ───────────────────────────────
+      #
+      # A deployment that publishes under a language prefix (pt/, en/) never
+      # touches the bucket ROOT, so https://<domain>/robots.txt and
+      # /sitemap.xml 403 even though every language's own robots.txt already
+      # advertises absolute `Sitemap:` URLs under /pt/sitemap.xml,
+      # /en/sitemap.xml (see vanessa-sogari-website's src/assets/robots.txt,
+      # which has carried this exact gap documented inline since before this
+      # fix). petlook.app has the identical gap. Both sites' deployments are
+      # ALL prefixed, so root_is_managed is false for both and this step is
+      # where they close it.
+      #
+      # Opt-in via inventory `publish.root_sitemap_robots: true` (which the
+      # config job already refused to accept without `publish.base_url` set)
+      # because this WRITES new objects to a bucket root this deployer has
+      # never touched before — every existing site defaults to false, so
+      # nothing about this step changes any current site's behaviour.
+      #
+      # Synthesized fresh rather than reusing one language's own robots.txt
+      # verbatim: that file carries language-specific commentary (and, for
+      # some sites, per-language User-agent rules) that does not belong at a
+      # ROOT every language shares. The sitemap.xml written here is a
+      # sitemap INDEX (the standard shape for a multi-sitemap site) with one
+      # <sitemap> per sibling deployment — never a merge of their contents.
+      #
+      # Runs once per site, not once per language: only the alphabetically
+      # first sibling deployment sharing this bucket (is_root_sitemap_owner)
+      # performs the write, so two matrix jobs promoting in parallel
+      # (fail-fast: false, no ordering) cannot race the same two keys. A site
+      # whose root IS already claimed by a deployment (root_is_managed) needs
+      # nothing here — that deployment's own build already lands
+      # robots.txt/sitemap.xml at the bucket root through its ordinary sync.
+      - name: Publish root-level robots.txt and sitemap.xml
+        if: matrix.deployment.root_sitemap_robots == 'true' && matrix.deployment.root_is_managed != 'true' && matrix.deployment.is_root_sitemap_owner == 'true'
+        env:
+          LIVE_BUCKET:          ${{ secrets.S3_WEBSITE_BUCKET }}
+          REGION:               ${{ matrix.deployment.publish_region }}
+          BASE_URL:             ${{ matrix.deployment.base_url }}
+          ROOT_SITEMAP_ENTRIES: ${{ matrix.deployment.root_sitemap_entries }}
+          CF_DISTRIBUTION_ID:   ${{ secrets.CF_DISTRIBUTION_ID }}
+        run: |
+          set -euo pipefail
+
+          # Belt-and-suspenders: the config job already refuses
+          # root_sitemap_robots=true without base_url, and root_sitemap_entries
+          # is built from every sibling's own sitemap_base_url, so an empty
+          # value here means something upstream is misconfigured in a way
+          # worth failing loudly on rather than publishing an empty index.
+          if [[ -z "$BASE_URL" || -z "$ROOT_SITEMAP_ENTRIES" ]]; then
+            echo "::error title=Cannot build root robots.txt/sitemap.xml::publish.root_sitemap_robots is true but base_url=${BASE_URL:-<empty>} and/or root_sitemap_entries=${ROOT_SITEMAP_ENTRIES:-<empty>} -- nothing to publish." >&2
+            exit 1
+          fi
+
+          WORK=$(mktemp -d)
+
+          {
+            echo "User-agent: *"
+            echo "Allow: /"
+            echo
+            for url in $ROOT_SITEMAP_ENTRIES; do
+              echo "Sitemap: ${url}"
+            done
+          } > "$WORK/robots.txt"
+
+          {
+            echo '<?xml version="1.0" encoding="UTF-8"?>'
+            echo '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+            for url in $ROOT_SITEMAP_ENTRIES; do
+              echo "  <sitemap><loc>${url}</loc></sitemap>"
+            done
+            echo '</sitemapindex>'
+          } > "$WORK/sitemap.xml"
+
+          echo "Publishing root robots.txt + sitemap.xml index to s3://${LIVE_BUCKET}/ :"
+          cat "$WORK/robots.txt"
+          echo "---"
+          cat "$WORK/sitemap.xml"
+
+          aws s3 cp "$WORK/robots.txt"  "s3://${LIVE_BUCKET}/robots.txt"  --region "$REGION" --content-type "text/plain"
+          aws s3 cp "$WORK/sitemap.xml" "s3://${LIVE_BUCKET}/sitemap.xml" --region "$REGION" --content-type "application/xml"
+          rm -rf "$WORK"
+
+          aws cloudfront create-invalidation \
+            --distribution-id "$CF_DISTRIBUTION_ID" \
+            --paths "/robots.txt" "/sitemap.xml" \
+            --query 'Invalidation.Id' --output text
 
       # Invalidation now runs BEFORE verification, and records the invalidation
       # id so the verification step can wait for it. The old order was

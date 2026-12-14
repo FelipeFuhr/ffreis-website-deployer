@@ -104,9 +104,24 @@ jobs:
               d_src = dep_cfg.get("sources", {})
               d_pub = dep_cfg.get("publish", {})
               top_pub = top["publish"]
+              publish_prefix = d_pub.get("prefix", top_pub.get("prefix", ""))
+              # Mirrors deploy.yml's sitemap_base_url: a -sitemap-base-url BUILD
+              # flag (publish.base_url + this deployment's own /<prefix>), so a
+              # verification build that omits it compiles a different flag set
+              # than the real deploy -- same reasoning as compiler_passthrough_files
+              # above. publish.root_sitemap_robots is NOT mirrored here: it is a
+              # post-promote S3/CloudFront publish step with no effect on what
+              # build-static compiles, exactly like publish.skip_smoke and
+              # cloudfront_invalidate_paths are correctly absent from this file.
+              base_url = d_pub.get("base_url", top_pub.get("base_url", ""))
+              prefix_stripped = publish_prefix.strip("/")
+              sitemap_base_url = ""
+              if base_url:
+                  sitemap_base_url = f"{base_url.rstrip('/')}/{prefix_stripped}" if prefix_stripped else base_url.rstrip("/")
               return {
                   "publish_bucket":   d_pub.get("bucket", top_pub.get("bucket", "")),
-                  "publish_prefix":   d_pub.get("prefix", top_pub.get("prefix", "")),
+                  "publish_prefix":   publish_prefix,
+                  "sitemap_base_url": sitemap_base_url,
                   "website_repo":     top["website"].get("repo", ""),
                   "website_ref":      d_src.get("website", {}).get("ref", top["website"].get("ref", "main")),
                   "data_repo":        top["data"].get("repo", ""),
@@ -535,6 +550,10 @@ jobs:
           if [[ -n "${{ matrix.entry.compiler_passthrough_files }}" ]]; then
             PASSTHROUGH_ARGS=("-passthrough-files" "${{ matrix.entry.compiler_passthrough_files }}")
           fi
+          SITEMAP_ARGS=()
+          if [[ -n "${{ matrix.entry.sitemap_base_url }}" ]]; then
+            SITEMAP_ARGS=("-sitemap-base-url" "${{ matrix.entry.sitemap_base_url }}")
+          fi
           RECAPTCHA_ARGS=()
           if [[ -n "${{ matrix.entry.recaptcha_site_key }}" ]]; then
             RECAPTCHA_ARGS=("-recaptcha-site-key" "${{ matrix.entry.recaptcha_site_key }}")
@@ -571,6 +590,7 @@ jobs:
             "${DISABLE_SECTIONS_ARGS[@]}" \
             "${RUNTIME_PREFIXES_ARGS[@]}" \
             "${PASSTHROUGH_ARGS[@]}" \
+            "${SITEMAP_ARGS[@]}" \
             "${RECAPTCHA_ARGS[@]}" \
             "${TRACKER_ARGS[@]}"
 
